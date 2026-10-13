@@ -7,7 +7,7 @@ Every release of the Python SDK, MCP server and browser vault (`authyouragent` o
 ### The approval card no longer shows the wrong "Item"
 - On a page with no product (a posting form, a settings page), the card read the nearest heading as the thing being bought — the "Title" field label, or the editor's Bold button — and showed it as `Item: 標題` / `Item: 粗體`, so the button you approved seemed to be something else.
 - The `Item` line now appears only when the click is a purchase (a price was found next to the button), and it skips form furniture (labels, toolbars, buttons, menus). On a purchase it still names the product and strips the price.
-### The service's Activity entry for an approval now shows the button's own words (`送出`, `Post`) instead of an internal name that, for a non-English button, had read `action`.
+- The service's Activity entry for an approval now shows the button's own words (`送出`, `Post`) instead of an internal name that, for a non-English button, had read `action`.
 
 ## 0.3.40 (2026-10-10)
 
