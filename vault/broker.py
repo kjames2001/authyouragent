@@ -1894,13 +1894,18 @@ DETAILS_JS = r"""(el) => {
   const own = text(btn.innerText || btn.value || '');
   const amount = (own.match(MONEY) || t.match(MONEY) || [''])[0];
   const order = (t.match(/\border\s*(?:no\.?|number|#|id)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,24})\b/i) || [])[1] || '';
-  // the item: the area's heading or first strong line, without the amount
+  // the item: the area's heading or first strong line, without the amount.
+  // Only when an amount was found: the line names what is being bought. On a
+  // posting or settings form there is no product, and the nearest heading is
+  // a field label ("Title") or an editor's Bold button, which read on the
+  // card as if they were what the owner approves.
   let item = '';
-  if (area) {
-    const h = area.querySelector('h1,h2,h3,h4,b,strong,[itemprop=name],.title,.name');
+  const furniture = n => n.closest('label,button,[role=button],[role=toolbar],[role=menu],[role=menubar],select,option,textarea,input,.md-toolbar,.usertext-buttons');
+  if (area && amount) {
+    const h = [...area.querySelectorAll('h1,h2,h3,h4,b,strong,[itemprop=name],.title,.name')].find(e => !furniture(e) && text(e.innerText));
     item = h ? text(h.innerText) : '';
+    if (!item) item = text((area.innerText || '').split('\n').find(l => l.trim() && !/^(buy|pay|order|checkout)/i.test(l.trim())) || '');
   }
-  if (!item && area) item = text((area.innerText || '').split('\n').find(l => l.trim() && !/^(buy|pay|order|checkout)/i.test(l.trim())) || '');
   item = text(item.replace(MONEY, '').replace(/[,\s]+$/, ''));
   const inputs = form ? [...form.querySelectorAll('input')] : [];
   const card = inputs.some(i => /cc-|card|cvc|cvv/i.test((i.autocomplete || '') + ' ' + (i.name || '') + ' ' + (i.id || '')));
