@@ -38,6 +38,7 @@ import time
 import unicodedata
 import uuid
 import weakref
+import zlib
 from urllib.parse import parse_qsl, unquote, unquote_plus, urlparse
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -2254,7 +2255,101 @@ async def _watched(page, label, act):
 # The limit: a hostile page's own script can read what the agent types and
 # send it at any other time. The pin is about the approval: the click the
 # owner approved cannot be sent somewhere the card did not show.
+#
+# Hosts the page loaded files from are allowed (a payment provider's script
+# sends the card to its own API), but since 0.3.42 not with what was typed:
+# a send to such a host is blocked while the pin holds if it carries a value
+# typed into the page (read just before the card) or one read on a signed-in
+# page, in its address, a header or its body, plain, percent-, base64- or
+# hex-encoded, or gzip/deflate-compressed. That is the tracker that flushes
+# the form at the click (a session recorder's beacon). Not watched: card
+# numbers and codes (they are meant for the payment provider), search boxes,
+# menu choices the site wrote, and short values (a quantity, a 5-digit code).
+# A frame sending to its own site passes: Stripe's controller iframe sends the
+# typed billing name and email to api.stripe.com (measured 2026-10-14), so a
+# frame-blind rule breaks every Stripe checkout. Limits, stated: a script can
+# hand the data to its own iframe, or encrypt it, and either goes through; and
+# nothing here covers sends before the click.
 PIN_HOLD_S = 10.0           # longest a pin stays on after the click
+PIN_BODY_CAP = 512 * 1024   # bytes of a request body read for typed values
+PIN_DECODE_CAP = 64 * 1024  # characters searched for base64/hex runs
+
+
+# the values typed into the page's own fields (main document and its shadow
+# roots), read in an isolated world just before the card: text, email, phone,
+# URL, number, password and free-text boxes. Not card numbers or codes, not
+# search boxes, not hidden fields, menus or ticks (the site wrote those).
+VALUES_JS = r"""() => {
+  const out = [], roots = [document];
+  const meta = f => ((f.autocomplete || '') + ' ' + (f.name || '') + ' ' + (f.id || '')).toLowerCase();
+  const skip = f => /cc-|card|cvc|cvv|csc|expir|\bexp\b|exp[-_]|one-time-code|otp|token/.test(meta(f))
+    || (f.type || '').toLowerCase() === 'search' || /^(q|query|search|s|keywords?)$/i.test(f.name || '')
+    || (f.closest && f.closest('[role=search]'));
+  for (let i = 0; i < roots.length && out.length < 40; i++)
+    for (const el of roots[i].querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      let v = '';
+      if (el.tagName === 'TEXTAREA') v = el.value;
+      else if (el.tagName === 'INPUT' && /^(text|email|tel|url|number|password)$/.test(el.type)) v = el.value;
+      else if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) v = el.innerText;
+      else continue;
+      if (!v || !v.trim() || skip(el)) continue;
+      out.push(v.slice(0, 2000));
+      if (out.length >= 40) break;
+    }
+  return out;
+}"""
+
+
+def _payload_marks(values):
+    """What to look for in a send: each typed value normalised (letters and
+    digits only), long texts by their first 40. Digits only: 7+ and not a
+    date (a phone, an account number). Otherwise 5+ characters (a name, an
+    email, a street). Shorter values match too much by chance."""
+    marks = set()
+    for v in values or ():
+        n = _norm(str(v))
+        if (n.isdigit() and len(n) >= 7 and not DATE_LIKE.fullmatch(n)) or (not n.isdigit() and len(n) >= 5):
+            marks.add(n[:40])
+    return marks
+
+
+def _inflate(body):
+    """A gzip/zlib/deflate body decompressed (CompressionStream formats), or ""."""
+    for wbits in (31, 15, -15):
+        try:
+            out = zlib.decompressobj(wbits).decompress(body, PIN_BODY_CAP)
+        except Exception:
+            continue
+        if out:
+            return out.decode("utf-8", "ignore")
+    return ""
+
+
+def _carried(req, marks):
+    """The first mark this request carries (address, headers or body, in any of
+    the encodings the address check knows, or compressed), or ""."""
+    if not marks:
+        return ""
+    parts = [req.url]
+    try:
+        parts += [f"{k}: {v}" for k, v in req.headers.items()]
+    except Exception:
+        pass
+    try:
+        body = (req.post_data_buffer or b"")[:PIN_BODY_CAP]
+    except Exception:
+        body = b""
+    if body:
+        parts += [body.decode("utf-8", "ignore"), _inflate(body)]
+    raw = "\n".join(parts)
+    text = unquote_plus(unquote_plus(raw))
+    hay = _norm(" ".join([text] + _decodings(text[:PIN_DECODE_CAP])[1:] + _decodings(raw[:PIN_DECODE_CAP])[1:]))
+    digits = re.sub(r"\D", "", text)
+    for m in marks:
+        if m in hay or (m.isdigit() and m in digits):
+            return m
+    return ""
 
 
 # hosts the page already loaded files from (scripts, frames, images, styles,
@@ -2264,41 +2359,64 @@ LOADED_JS = """() => [...new Set(performance.getEntriesByType('resource')
   .map(e => { try { return new URL(e.name).hostname } catch (x) { return '' } }))]"""
 
 
-def _pin(page, details, act, loaded=()):
+def _pin(page, details, act, loaded=(), values=()):
     """`act` wrapped so that, while it runs, data leaves only for the card's
     site(s). `loaded`: hosts the page already ran scripts or frames from before
-    the card (a payment provider's script sends the card to its own API)."""
+    the card (a payment provider's script sends the card to its own API); they
+    may not be sent `values` (what was typed on the page) or a signed-in value."""
     page_site = _site(urlparse(page.url).hostname)
-    ok = {page_site} | ({_site(details["target_host"])} if details.get("target_host") else set()) \
-        | {_site(h) for h in loaded if h}
+    card_ok = {page_site} | ({_site(details["target_host"])} if details.get("target_host") else set())
+    loaded_ok = {_site(h) for h in loaded if h} - card_ok
+    marks = _payload_marks(values)
     blocked = []
     state = {"nav": False, "done": False}
     main = page.main_frame
 
+    def own_frame(req, site):
+        # a frame of the request's own site sending home (Stripe's controller iframe)
+        try:
+            fr = req.frame
+            return fr != main and _site(urlparse(fr.url).hostname) == site
+        except Exception:
+            return False             # a worker's request: no frame, checked like the page's
+
+    def seen_marks(host):
+        return {n[:40] for n, e in SEEN.items() if host not in e["hosts"]}
+
     def allowed(req):
+        """(allowed, why): why is "" or what the blocked send carried."""
         u = urlparse(req.url)
-        if u.scheme not in ("http", "https") or _site(u.hostname) in ok:
-            return True
+        site = _site(u.hostname)
+        if u.scheme not in ("http", "https") or site in card_ok:
+            return True, ""
         if req.redirected_from is not None:
-            return True                      # the card's site sent the browser on: not the page's script
+            return True, ""                  # the card's site sent the browser on: not the page's script
+        if site in loaded_ok:
+            if own_frame(req, site):
+                return True, ""
+            m = _carried(req, marks | seen_marks(_bare(u.hostname)))
+            return (False, "typed") if m else (True, "")
         if req.method.upper() not in ("GET", "HEAD") or req.resource_type in ("ping", "beacon"):
-            return False
+            return False, ""
         # a GET carries data in its address: an image, a script or a page
         # load of another site with a query (new Image().src = "...?d=...")
-        return not u.query
+        return (not u.query), ""
 
     async def handler(route, req):
         if state["done"]:
             return await route.fallback()
-        if allowed(req):
+        ok, why = allowed(req)
+        if ok:
             if req.is_navigation_request() and req.frame == main:
                 state["nav"] = True          # a new document is on its way
             return await route.fallback()
         host = (urlparse(req.url).hostname or "?").lower()
         if host not in blocked:
             blocked.append(host)
-            _log("approved click: blocked a send to a site not on the card:", req.method, host)
-            V.note("blocked", host, f"send during '{details.get('label') or 'click'}'")
+            _log("approved click: blocked a send to a site not on the card:", req.method, host,
+                 "(carried typed data)" if why else "")
+            V.note("blocked", host, f"{'data typed on the page' if why else 'send'} during "
+                                    f"'{details.get('label') or 'click'}'")
         await route.abort("blockedbyclient")
 
     def navigated(frame):
@@ -2717,6 +2835,10 @@ async def _guarded(page, selector, label_of, act, submits_form):
             loaded = await page.evaluate(LOADED_JS)    # read before the card: what the page already runs
         except Exception:
             loaded = []
+        try:   # and what was typed on it, read where the page's scripts cannot fake it
+            values = await _eval_isolated(page, VALUES_JS, None) or []
+        except Exception:
+            values = []
         result = await _approve(page, label, details=details)
         if result != "approved":
             PLAN_TXN.pop(page, None)
@@ -2743,7 +2865,7 @@ async def _guarded(page, selector, label_of, act, submits_form):
             raise NotApproved(f"{moved} after approval; not clicked. Ask again.")
         # and while the click runs, nothing may be sent to a site the card did
         # not show, except those whose code the page was already running
-        act = _pin(page, details, act, loaded)
+        act = _pin(page, details, act, loaded, values)
         if not money:
             if page not in PLAN_TXN:
                 return await act()

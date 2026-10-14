@@ -2,6 +2,16 @@
 
 Every release of the Python SDK, MCP server and browser vault (`authyouragent` on PyPI, `ghcr.io/kjames2001/authyouragent-vault`), with the changes to the service at authyouragent.com that shipped alongside it. Newest first. Versions are tagged `py-vX.Y.Z` (PyPI) and `js-vX.Y.Z` (npm).
 
+## 0.3.42 (2026-10-14)
+
+### Sites the page loaded scripts from can no longer be sent what was typed, during an approved click
+- Until now, during an approved click (from the tap until the next page loads, at most 10 s), a site the page had loaded a script or frame from counted the same as the page's own site, for every kind of request, beacons included. So a tracker script could send the typed form back to its own server at the click: a session recorder flushing on click does exactly that.
+- Now such a send is blocked while the click runs if it carries something the agent typed on the page (a name, an email, a phone number, an address, a note, a password) or a value it read on a signed-in page. The vault looks in the address, the headers and the body, plain or percent-, base64- or hex-encoded, and in gzip or deflate bodies (what `CompressionStream` makes). The values are read just before the card, where the page's own scripts cannot fake them.
+- Still allowed: sends to those sites that carry none of it (a page view, a token), and a frame sending to its own site. Stripe's checkout needs the second: its hidden iframe sends the typed billing name and email to `api.stripe.com` (checked with real stripe.js). Not watched: card numbers and security codes (they go to the payment provider), search boxes, menu choices the site wrote, and short values such as a quantity or a 5-digit code.
+- The limits: a script can pass the data to its own iframe, or encrypt it, and the send goes through; and a page's script can still send what the agent types at any moment before the click. This covers the approved click only.
+- A blocked send is listed in the end-of-session summary: "Blocked, sent to a site not on the card: data typed on the page during '<button>'".
+- Found by a Reddit commenter (Acrid) asking whether a beacon to an already-loaded host is caught. It was not.
+
 ## 0.3.41 (2026-10-13)
 
 ### The approval card no longer shows the wrong "Item"
