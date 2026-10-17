@@ -44,10 +44,19 @@ import httpx
 try:                        # mcp 2.x
     from mcp.server.mcpserver import MCPServer as FastMCP, Context
     from mcp.server.mcpserver import Image
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:         # mcp 1.x
     from mcp.server.fastmcp import FastMCP, Context, Image
+    from mcp.server.fastmcp.exceptions import ToolError
 
 from .agent import AgentClient
+
+
+class Fail(ToolError):
+    """A failure raised outside a tool's own try/except (the agent-key check):
+    mcp 2.x shows the model only the text of a ToolError, any other exception
+    as a bare 'Error executing tool X'."""
+
 
 DEFAULT_CLOUD = "https://authyouragent.com"
 WAIT_DEFAULT = 240          # stay under common MCP client call timeouts (300s)
@@ -79,7 +88,9 @@ def _get_agent():
     if _agent is None:
         aid, kf = os.environ.get("AYA_AGENT_ID"), os.environ.get("AYA_KEY_FILE")
         if not aid or not kf:
-            raise RuntimeError("set AYA_AGENT_ID and AYA_KEY_FILE in this MCP server's env")
+            raise Fail("this tool needs the agent key: AYA_AGENT_ID and AYA_KEY_FILE are not set "
+                       "in this MCP server's env (left out on purpose when the agent has a shell). "
+                       "The browser tools, request_takeover and end_session work without them.")
         _agent = AgentClient(base_url=os.environ.get("AYA_CLOUD", DEFAULT_CLOUD),
                              agent_id=aid, privkey_pem=open(os.path.expanduser(kf)).read(),
                              verify=not os.environ.get("AYA_INSECURE"))

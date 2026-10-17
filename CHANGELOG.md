@@ -2,6 +2,15 @@
 
 Every release of the Python SDK, MCP server and browser vault (`authyouragent` on PyPI, `ghcr.io/kjames2001/authyouragent-vault`), with the changes to the service at authyouragent.com that shipped alongside it. Newest first. Versions are tagged `py-vX.Y.Z` (PyPI) and `js-vX.Y.Z` (npm).
 
+## 0.3.43 (2026-10-17)
+
+### The MCP server says why a tool needs the agent key
+- An MCP server started without `AYA_KEY_FILE` (as the docs now advise when the agent has a shell, see "Where to run the vault") answered `request_approval`, `notify_owner`, `submit_plan`, `plan_status`, `check_agent_status` and `report_site` with a bare "Error executing tool ...": with mcp 2.x the reason never reached the model. It now reads "this tool needs the agent key: AYA_AGENT_ID and AYA_KEY_FILE are not set in this MCP server's env ... The browser tools, request_takeover and end_session work without them."
+- The browser tools were not affected: they already returned `error: <reason>`.
+
+### Docs
+- "Where to run the vault": the agent key sits with the MCP server too, so leave `AYA_KEY_FILE` out when the agent has a shell; and a shell-using agent can run in a sandbox such as [SPACE](https://github.com/perplexityai/SPACE) with the vault outside it.
+
 ## 0.3.42 (2026-10-14)
 
 ### Sites the page loaded scripts from can no longer be sent what was typed, during an approved click

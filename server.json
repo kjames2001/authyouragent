@@ -8,12 +8,12 @@
     "url": "https://github.com/kjames2001/authyouragent",
     "source": "github"
   },
-  "version": "0.3.42",
+  "version": "0.3.43",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "authyouragent",
-      "version": "0.3.42",
+      "version": "0.3.43",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
