@@ -2,6 +2,15 @@
 
 Every release of the Python SDK, MCP server and browser vault (`authyouragent` on PyPI, `ghcr.io/kjames2001/authyouragent-vault`), with the changes to the service at authyouragent.com that shipped alongside it. Newest first. Versions are tagged `py-vX.Y.Z` (PyPI) and `js-vX.Y.Z` (npm).
 
+## 0.3.44 (2026-10-19)
+
+### A reCAPTCHA no longer needs a full take over
+- `check_login_wall` now also reports a Google reCAPTCHA when the page has one, and points to the new `solve_captcha` tool.
+- `solve_captcha(reason)`: the vault clicks the "I'm not a robot" box itself, with a real mouse event on its virtual display. If Google accepts that, it is done and the owner is never asked.
+- If Google shows a picture puzzle, the owner gets a card on their phone: the instruction ("Select all images with buses") and the picture grid. They tap the matching tiles and press Verify, and the vault clicks those tiles in its browser. New tiles fade in, the card updates. The card also has a "New puzzle" button, and "Take over instead" for when the puzzle will not go through; an ordinary take over still works at any time.
+- The card can only send tile picks, "New puzzle" and "Take over instead" — nothing else from the phone reaches the browser. The browser keeps signing its requests as the agent (Web Bot Auth) throughout; no stealth layers and no image models are shipped.
+- Solved live against Google's demo page from a real phone: the owner tapped the tiles, the vault clicked them, and the tool returned `solved`.
+
 ## 0.3.43 (2026-10-17)
 
 ### The MCP server says why a tool needs the agent key
