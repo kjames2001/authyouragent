@@ -142,6 +142,40 @@ async def click_checkbox(page, scale):
     await _click_box(await _box(_anchor(page).locator("#recaptcha-anchor")), scale, 0.2, page)
 
 
+# True once every tile picture in the grid has loaded and none is still fading
+# in. Google loads each tile as its own <img> (refills arrive later as 1x1
+# tiles that fade in), so a screenshot taken too early shows white squares.
+TILES_READY_JS = """el => {
+  const imgs = [...el.querySelectorAll('img')];
+  for (const im of imgs) {
+    if (!im.complete || im.naturalWidth === 0) return false;
+  }
+  for (const n of [...el.querySelectorAll('td, img, .rc-image-tile-wrapper')]) {
+    if (parseFloat(getComputedStyle(n).opacity) < 0.99) return false;
+  }
+  return true;
+}"""
+
+
+async def _tiles_loaded(target, timeout=8.0):
+    """Wait until the grid's pictures are on screen; give up after `timeout`
+    seconds and capture anyway (the owner can ask for a new puzzle)."""
+    end = asyncio.get_running_loop().time() + timeout
+    while True:
+        try:
+            if await target.evaluate(TILES_READY_JS):
+                break
+        except Exception:
+            pass
+        if asyncio.get_running_loop().time() >= end:
+            print("[captcha] tile pictures still loading after "
+                  f"{timeout:.0f}s; sending what is on screen", flush=True)
+            return False
+        await asyncio.sleep(0.25)
+    await asyncio.sleep(0.3)      # one more paint after the last picture lands
+    return True
+
+
 async def read_puzzle(page):
     """What the puzzle asks, as a dict for the card; None when it is not an
     image puzzle the owner can answer (audio only, or blocked)."""
@@ -170,6 +204,7 @@ async def read_puzzle(page):
                 break
         except Exception:
             pass
+    await _tiles_loaded(target)
     img = await target.screenshot(type="jpeg", quality=80, timeout=10000)
     return {"prompt": prompt, "grid": 3 if n == 9 else 4,
             # "Click verify once there are none left": clicked tiles are refilled
