@@ -523,6 +523,9 @@ async def check_login_wall() -> str:
         d = await _call('GET', '/login_wall')
     except Exception as e:
         return _err(e)
+    if d.get("captcha"):
+        return (f"blocked: yes (CAPTCHA)\npage: {_where(d)}\nThe page shows a reCAPTCHA. Call "
+                f"solve_captcha: the owner picks the pictures on their phone, without a full take over.")
     if d["blocked"]:
         return (f"blocked: yes\npage: {_where(d)}\nThe page asks for a password, a one-time code "
                 f"or a sign-in approval. Call request_takeover so the owner can do it.")
@@ -530,6 +533,14 @@ async def check_login_wall() -> str:
 
 
 NEXT = {
+    "solved": "The CAPTCHA is solved. Continue your task (submit the form if the page needs it).",
+    "no_captcha": "There is no reCAPTCHA on this page. Use check_login_wall to see what blocks it.",
+    "blocked": "Google refused to show a puzzle to this browser for now. Tell the owner; "
+               "try again later or call request_takeover.",
+    "unsupported": "This CAPTCHA has no picture puzzle the owner can answer in a card. "
+                   "Call request_takeover instead.",
+    "failed": "Not solved after several rounds. Call request_takeover so the owner can do it.",
+    "takeover": "The owner chose a full take over. Call request_takeover now.",
     "done": "The owner finished and handed the browser back. Continue your task on the "
             "signed-in page. When you are finished with the site, call end_session.",
     "cancelled": "The owner declined. Do not retry right away; tell them what you needed.",
@@ -572,6 +583,23 @@ async def request_takeover(reason: str, wait_seconds: int = WAIT_DEFAULT, ctx: C
     try:
         d = await _call('POST', '/takeover', json={'reason': reason[:200]})
         _log("take over requested:", reason)
+        return await _wait(d["takeover_id"], wait_seconds, ctx)
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+async def solve_captcha(reason: str = "", wait_seconds: int = WAIT_DEFAULT, ctx: Context = None) -> str:
+    """Get a reCAPTCHA on the current page solved by your owner, without a full take over.
+    The vault ticks the "I'm not a robot" box; if Google then shows a picture puzzle, the
+    owner gets a card on their phone, taps the matching pictures, and the vault clicks them.
+    Use it when check_login_wall says CAPTCHA. You cannot use the browser meanwhile.
+    Returns result: solved / no_captcha / blocked / unsupported / failed / takeover /
+    cancelled / expired, or result: waiting with a takeover_id for wait_for_takeover.
+    reason: optional short line for the owner, e.g. "To send the contact form on example.com"."""
+    try:
+        d = await _call('POST', '/captcha', json={'reason': (reason or "")[:200]})
+        _log("CAPTCHA card requested:", reason)
         return await _wait(d["takeover_id"], wait_seconds, ctx)
     except Exception as e:
         return _err(e)

@@ -45,6 +45,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from playwright.async_api import async_playwright
 
 import bitwarden
+import captcha
 import egress
 import trust
 from authyouragent.agent import AgentClient
@@ -1095,6 +1096,7 @@ class Vault:
         self.origins = set()         # and their scheme://host:port
         self.last_ping = time.time()
         self.in_takeover = False
+        self.in_captcha = False      # the owner is answering a CAPTCHA card (see _run_captcha)
         self.captured = None         # sign-in the owner typed in a take over (see _held_capture)
         self.lock = asyncio.Lock()
         self.chrome_lock = asyncio.Lock()
@@ -1309,6 +1311,8 @@ class Vault:
     async def attach(self):
         if self.in_takeover:
             raise Busy("the owner is in control of the browser (take over in progress)")
+        if self.in_captcha:
+            raise Busy("the owner is solving a CAPTCHA on this page; call wait_for_takeover")
         await self.ensure_chrome()
         if self.browser and self.browser.is_connected() and self.page and not self.page.is_closed():
             return self.page
@@ -1534,6 +1538,7 @@ class Vault:
                     pass
             self.jobs.pop(jid, None)
         self.in_takeover = False
+        self.in_captcha = False
         async with self.lock:
             report = {}
             used = self.used
@@ -1604,7 +1609,7 @@ class Vault:
                   ("unknown", "Clicked, the site never answered"),
                   ("blocked", "Blocked, sent to a site not on the card"),
                   ("sponsored", "Bought after a sponsored listing"), ("takeover", "Take over"),
-                  ("secret", "Saved logins used")]
+                  ("captcha", "CAPTCHA"), ("secret", "Saved logins used")]
         for kind, head in groups:
             items = [f"{w}{' ' + x if x else ''} ({s})" for k, s, w, x in self.ledger if k == kind]
             if items:
@@ -1740,7 +1745,7 @@ async def _where(page):
 
 
 async def status(request):
-    return web.json_response({"attached": bool(V.browser), "in_takeover": V.in_takeover,
+    return web.json_response({"attached": bool(V.browser), "in_takeover": V.in_takeover or V.in_captcha,
                               "session_active": V.used, "lease_s": LEASE_S,
                               "web_bot_auth": V.wba_agent if V.wba_key else None,
                               "trusted_sites": trust.entries()})
@@ -3232,7 +3237,74 @@ async def login_wall(request):
         blocked = bool(await page.evaluate(BLOCKING_JS))
     except Exception:
         blocked = False
-    return web.json_response({**await _where(page), "blocked": blocked})
+    try:
+        cap = await captcha.present(page) and not await captcha.solved(page)
+    except Exception:
+        cap = False
+    return web.json_response({**await _where(page), "blocked": blocked, "captcha": cap})
+
+
+async def _run_captcha(job, reason):
+    """Solve a reCAPTCHA with the owner in an approval card (vault/captcha.py).
+    The vault clicks the checkbox; if Google shows a picture puzzle, the owner
+    picks the tiles on their phone and the vault clicks them. The agent cannot
+    use the browser meanwhile."""
+    import websockets
+    page = await V.attach()
+    V.used = True
+    job["url"] = page.url
+    site = urlparse(page.url).hostname or ""
+    V.in_captcha = True
+    try:
+        first = await captcha.start(page, SCALE)
+        if first != "puzzle":
+            result = first
+        else:
+            agent = V.agent()
+            r = await asyncio.to_thread(agent.client.post, f"{agent.base}/api/v1/takeover", json={
+                "agent_id": agent.agent_id, "agent_jwt": agent._agent_jwt(), "url": page.url,
+                "kind": "captcha", "reason": reason or "Please solve the picture puzzle."})
+            if r.status_code != 200:
+                raise RuntimeError(f"CAPTCHA card refused: {r.status_code} {r.text[:200]}")
+            t = r.json()
+            await asyncio.to_thread(agent.report_status, "captcha_started", site, reason[:200])
+            ws_url = agent.base.replace("https://", "wss://").replace("http://", "ws://") + \
+                f"/api/v1/takeover/{t['takeover_id']}/agent"
+            async with websockets.connect(ws_url, max_size=4_000_000,
+                                          additional_headers={"Authorization": "Bearer " + t["agent_token"]}) as ws:
+                result = None
+                async for raw in ws:
+                    k = json.loads(raw).get("t")
+                    if k == "live":
+                        break
+                    if k in ("done", "cancelled", "expired", "agent_left"):
+                        result = "cancelled" if k == "done" else k
+                        break
+                if result is None:
+                    result = await captcha.run(ws, page, SCALE, _log)
+                    try:
+                        await ws.send(json.dumps({"t": "done"} if result == "solved"
+                                                 else {"t": "end", "result": result}))
+                    except Exception:
+                        pass
+            await asyncio.to_thread(agent.report_status, f"captcha_{result}", site)
+    finally:
+        V.in_captcha = False
+    job["final"] = page.url
+    V.note("captcha", site.removeprefix("www."), result)
+    return result
+
+
+async def start_captcha(request):
+    body = await request.json() if request.can_read_body else {}
+    active = [k for k, j in V.jobs.items() if not j["task"].done()]
+    if active:
+        return web.json_response({"takeover_id": active[0], "state": "busy"})
+    jid = "cp_" + uuid.uuid4().hex[:10]
+    job = {"started": time.time(), "url": ""}
+    job["task"] = asyncio.create_task(_run_captcha(job, str(body.get("reason", ""))[:200]))
+    V.jobs[jid] = job
+    return web.json_response({"takeover_id": jid, "state": "started"})
 
 
 async def _run_takeover(job, reason):
@@ -3447,6 +3519,7 @@ ROUTES = [
         web.get("/secrets", list_secrets), web.post("/fill_secret", fill_secret),
         web.post("/save_secret", save_secret),
         web.post("/takeover", start_takeover), web.get("/takeover/{jid}", wait_takeover),
+        web.post("/captcha", start_captcha),
         web.post("/end_session", end_session),
         web.post("/press", press), web.post("/select", select), web.post("/scroll", scroll),
         web.post("/back", back), web.post("/wait", wait_for), web.get("/screenshot", screenshot),

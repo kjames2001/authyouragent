@@ -59,6 +59,9 @@ The `authyouragent-mcp` command starts an MCP server with twenty-two tools:
 - **`request_takeover`** / **`wait_for_takeover`**: you take over the browser
   from your phone. The agent is disconnected until you finish, and the vault
   hands back by itself once you have signed in.
+- **`solve_captcha`**: a reCAPTCHA without a full take over. The vault ticks
+  the box; if Google shows a picture puzzle, you tap the matching pictures in
+  a card on your phone and the vault clicks them.
 - **`request_approval`**: ask you to approve an action the vault cannot see.
 - **`notify_owner`**: a one-way note to your phone, e.g. "done" or "stuck".
   Nothing to approve.

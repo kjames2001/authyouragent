@@ -61,7 +61,19 @@ type_text(selector: "#search", text: "order 1234", submit: true)
 
 **When:** After navigating to a page, before interacting with it.
 
-Returns `blocked: yes` (with the type of wall: password, CAPTCHA, one-time code, sign-in approval) or `blocked: no`. If blocked, tell your user, then call `request_takeover`.
+Returns `blocked: yes` (with the type of wall: password, CAPTCHA, one-time code, sign-in approval) or `blocked: no`. If it says CAPTCHA, call `solve_captcha`. If blocked otherwise, tell your user, then call `request_takeover`.
+
+### solve_captcha
+
+**When:** `check_login_wall` says `blocked: yes (CAPTCHA)` (a Google reCAPTCHA).
+
+```
+solve_captcha(reason: "To send the contact form on example.com")  // reason optional
+```
+
+The vault ticks the "I'm not a robot" box. If Google then shows a picture puzzle, your owner gets a card on their phone, taps the matching pictures, and the vault clicks them. No full take over is needed.
+
+Returns `solved` (continue, and submit the form if the page needs it), `no_captcha`, `blocked` (Google refuses puzzles for now), `unsupported` or `failed` or `takeover` (call `request_takeover`), `cancelled`, `expired`, or `waiting` with a `takeover_id` for `wait_for_takeover`.
 
 ### request_takeover
 

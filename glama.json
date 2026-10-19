@@ -82,6 +82,10 @@
       "description": "Ask the owner to take over the browser from their phone. Returns done, cancelled, expired, incomplete, or waiting."
     },
     {
+      "name": "solve_captcha",
+      "description": "Get a reCAPTCHA solved by the owner in a phone card: the vault ticks the box and the owner taps the matching pictures, without a full take over."
+    },
+    {
       "name": "wait_for_takeover",
       "description": "Keep waiting for a take over that request_takeover reported as still waiting."
     },

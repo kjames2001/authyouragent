@@ -29,7 +29,8 @@ The phone app and the approval service run at authyouragent.com. The agent signs
 | `list_secrets`, `fill_secret` | Fill a username, password or authenticator code from the owner's Bitwarden or Vaultwarden into the page. The agent never sees the value; it fills only on the item's own site and only the right kind of field. |
 | `check_login_wall` | Is the page blocked by a password, CAPTCHA, one-time code or sign-in approval? Reads the page's fields and text, so the model needs no vision. |
 | `request_takeover` | Ask the owner to take over the browser from their phone. Returns `done`, `cancelled`, `expired`, `incomplete`, or `waiting`. |
-| `wait_for_takeover` | Keep waiting after `waiting`. |
+| `solve_captcha` | Get a reCAPTCHA solved without a full take over: the vault ticks the box, and if a picture puzzle appears the owner taps the matching pictures in a phone card. |
+| `wait_for_takeover` | Keep waiting after `waiting` (take over or CAPTCHA card). |
 | `request_approval` | Ask the owner to approve an action. `approved`, `denied` or `expired`. |
 | `notify_owner` | A one-way note to the owner's phone: done, stuck, or what failed. Nothing to approve. |
 | `submit_plan`, `plan_status` | For a scheduled task: the owner pre-approves its steps once; matching clicks then go through without a card. A step not answered in time is skipped with the steps chained to it; the rest carries on. A repeating task asks for an exact number of runs, a day or a week apart, within 30 days. |
