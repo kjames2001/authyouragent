@@ -385,11 +385,21 @@ async def run_text(ws, page, scale, log):
                 continue
             await _click_box(await _hbox(inp), scale, 0.2, page)
             await asyncio.sleep(random.uniform(0.15, 0.3))
+            # Type only into the CAPTCHA box: if the click landed elsewhere
+            # (an overlay, a moved layout), ctrl+a would select and replace
+            # whatever has focus, such as the password field.
+            if not await inp.evaluate("e => document.activeElement === e"):
+                end = await show("The vault could not reach the CAPTCHA box. Try again.")
+                if end:
+                    return end
+                continue
             await xdo("key", "--clearmodifiers", "ctrl+a")
             await xdo("type", "--delay", "60", "--", text)
             await asyncio.sleep(0.3)
-            got = str(await inp.evaluate("e => e.value") or "")
-            if not got.strip():
+            got = str(await inp.evaluate("e => e.value") or "").strip().casefold()
+            cap = int(await inp.evaluate("e => e.maxLength") or -1)
+            want = text.casefold()[:cap] if cap > 0 else text.casefold()
+            if got != want:
                 end = await show("The answer did not go into the page. Try again.")
                 if end:
                     return end

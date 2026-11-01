@@ -911,9 +911,10 @@ async def _offer_save(ws, save_q, site, wait=SAVE_WAIT_S):
     try:
         dup = None
         if bitwarden.configured():
-            await bitwarden.STORE._sync()
+            await asyncio.wait_for(bitwarden.STORE._sync(), timeout=10)    # the owner is waiting
             dup = bitwarden.STORE.same_login(c.get("username", ""), c.get("url", ""))
-        if dup and await bitwarden.STORE.value(dup, "password", c.get("url", "")) == c["password"]:
+        if dup and await asyncio.wait_for(
+                bitwarden.STORE.value(dup, "password", c.get("url", "")), timeout=10) == c["password"]:
             V.captured = None
             _log(f"save offer: already saved as '{dup}', not asked")
             return
