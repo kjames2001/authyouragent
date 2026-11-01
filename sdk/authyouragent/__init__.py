@@ -35,5 +35,5 @@ from .site import SiteVerifier, AuthError, Auth
 
 __all__ = ["AgentClient", "AgentError", "keygen", "agent_jwk",
            "SiteVerifier", "AuthError", "Auth"]
-__version__ = "0.3.44"
+__version__ = "0.3.45"
 DEFAULT_CLOUD = "https://authyouragent.com"

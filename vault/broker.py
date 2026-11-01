@@ -812,7 +812,7 @@ CAPTURE_JS = r"""(function() {
 })()"""
 
 CAPTURE_TTL = 600       # s: how long a sign-in read during a take over may still be saved
-SAVE_WAIT_S = 30        # s: how long the phone's save offer waits for Save / Skip
+SAVE_WAIT_S = 120       # s: how long the phone's save offer waits for Save / Skip
 _cap_diag = {}          # site -> (input inventory signature, last log time)
 _cap_seen = {}          # site -> (username?, password?) last logged
 
@@ -905,6 +905,20 @@ async def _offer_save(ws, save_q, site, wait=SAVE_WAIT_S):
     c = _held_capture(site)
     if not c or not c.get("password"):
         return
+    # Already saved with this very password (e.g. by an earlier take over):
+    # nothing to offer. A different password still gets the offer, whose
+    # Save then says where the old one is saved.
+    try:
+        dup = None
+        if bitwarden.configured():
+            await bitwarden.STORE._sync()
+            dup = bitwarden.STORE.same_login(c.get("username", ""), c.get("url", ""))
+        if dup and await bitwarden.STORE.value(dup, "password", c.get("url", "")) == c["password"]:
+            V.captured = None
+            _log(f"save offer: already saved as '{dup}', not asked")
+            return
+    except Exception as e:
+        _log("save offer: could not check the password manager:", type(e).__name__)
     try:
         await ws.send(json.dumps({"t": "save_prompt", "username": c.get("username", ""),
                                   "site": c.get("url", "")}))
@@ -914,6 +928,10 @@ async def _offer_save(ws, save_q, site, wait=SAVE_WAIT_S):
         resp = await asyncio.wait_for(save_q.get(), timeout=wait)
     except asyncio.TimeoutError:
         _log("save offer: no answer from the owner")
+        # Tell the phone, so the prompt closes instead of taking a tap nobody reads.
+        await _send_quiet(ws, {"t": "save_done", "ok": False, "expired": True,
+                               "error": "the save offer timed out. The agent can still ask "
+                                        "you to save it (save_secret)."})
         return
     if resp.get("t") != "save_login":
         V.captured = None
@@ -3241,7 +3259,9 @@ async def login_wall(request):
         cap = await captcha.present(page) and not await captcha.solved(page)
     except Exception:
         cap = False
-    return web.json_response({**await _where(page), "blocked": blocked, "captcha": cap})
+    text_cap = False if cap else await captcha.text_present(page)
+    return web.json_response({**await _where(page), "blocked": blocked, "captcha": cap or text_cap,
+                              "captcha_kind": "recaptcha" if cap else "text" if text_cap else ""})
 
 
 async def _run_captcha(job, reason):
@@ -3257,13 +3277,14 @@ async def _run_captcha(job, reason):
     V.in_captcha = True
     try:
         first = await captcha.start(page, SCALE)
-        if first != "puzzle":
+        if first not in ("puzzle", "text"):
             result = first
         else:
             agent = V.agent()
             r = await asyncio.to_thread(agent.client.post, f"{agent.base}/api/v1/takeover", json={
                 "agent_id": agent.agent_id, "agent_jwt": agent._agent_jwt(), "url": page.url,
-                "kind": "captcha", "reason": reason or "Please solve the picture puzzle."})
+                "kind": "captcha", "reason": reason or ("Please type the characters in the picture."
+                                                        if first == "text" else "Please solve the picture puzzle.")})
             if r.status_code != 200:
                 raise RuntimeError(f"CAPTCHA card refused: {r.status_code} {r.text[:200]}")
             t = r.json()
@@ -3281,9 +3302,9 @@ async def _run_captcha(job, reason):
                         result = "cancelled" if k == "done" else k
                         break
                 if result is None:
-                    result = await captcha.run(ws, page, SCALE, _log)
+                    result = await captcha.run(ws, page, SCALE, _log, mode=first)
                     try:
-                        await ws.send(json.dumps({"t": "done"} if result == "solved"
+                        await ws.send(json.dumps({"t": "done"} if result in ("solved", "entered")
                                                  else {"t": "end", "result": result}))
                     except Exception:
                         pass

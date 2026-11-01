@@ -2,6 +2,18 @@
 
 Every release of the Python SDK, MCP server and browser vault (`authyouragent` on PyPI, `ghcr.io/kjames2001/authyouragent-vault`), with the changes to the service at authyouragent.com that shipped alongside it. Newest first. Versions are tagged `py-vX.Y.Z` (PyPI) and `js-vX.Y.Z` (npm).
 
+## 0.3.45 (2026-11-01)
+
+### The save offer after a take over no longer loses a Save
+- The offer waits 120 s instead of 30. If it times out, the phone is told (`save_done` with `expired: true`): the prompt closes and the owner sees "the save offer timed out", instead of a Save button that no one reads (found in the 2026-10-30 ZRA take over: the owner's Save arrived after the timer and the login was never written).
+- A login that is already saved with the same password is not offered again (found: the ZRA login had been saved minutes earlier in the first take over, so the second prompt was needless).
+- The card page closes the save prompt whenever it hears `save_done`, success or failure.
+
+### Picture-text CAPTCHAs no longer need a full take over
+- `solve_captcha` now covers a page's own picture-text CAPTCHA (ZRA's `<input name=captcha>` with `<img src=/captcha.jpg>`): the owner gets a card showing the picture exactly as the page shows it, types what it says, and the vault types that into the CAPTCHA box with real key events. The form is not submitted — the agent does that, as with any other field.
+- `check_login_wall` reports it as `captcha: true, captcha_kind: "text"` and says what to do: fill the saved login first, then call `solve_captcha`, then submit. A page that also needs a password that is not saved still needs `request_takeover`.
+- The card has "New picture" when the page has a refresh control, and the answer is capped at 40 characters with control characters stripped. Only the answer (and reload / give-up / cancel) passes from the phone, exactly as with a reCAPTCHA puzzle card.
+
 ## 0.3.44 (2026-10-19)
 
 ### A reCAPTCHA no longer needs a full take over

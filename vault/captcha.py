@@ -233,14 +233,190 @@ async def _wait_solved(page, secs=SOLVED_WAIT):
     return False
 
 
+# ── Picture-text CAPTCHA ("type the characters you see") ──────────────────
+# A text box named like a captcha (ZRA's <input name=captcha>) with a small
+# picture next to it (<img id=captcha_id src=/captcha.jpg>). The vault takes a
+# screenshot of the picture as it is on screen (fetching it again would get a
+# new code), the owner types what it says on their phone, and the vault types
+# that into the box with real key events. It does not submit the form: the
+# agent does, as with any other field. Main frame only.
+TEXT_FIND_JS = r"""() => {
+  const RX = /captcha|securimage|kcaptcha/i;
+  const NEW = /refresh|reload|change|new|another|regenerate|redraw/i;
+  const vis = e => { const r = e.getBoundingClientRect(); if (r.width < 8 || r.height < 8) return false;
+    for (let n = e; n && n.nodeType === 1; n = n.parentElement) { const s = getComputedStyle(n);
+      if (s.visibility === 'hidden' || s.display === 'none' || +s.opacity === 0) return false; }
+    return true; };
+  const words = e => [e.id, e.getAttribute('name'), typeof e.className === 'string' ? e.className : '',
+    e.getAttribute('placeholder'), e.getAttribute('aria-label'), e.getAttribute('title'),
+    e.getAttribute('alt'), e.getAttribute('src')].filter(Boolean).join(' ');
+  const pics = [...document.querySelectorAll('img, canvas')].filter(vis);
+  for (const e of document.querySelectorAll('input')) {
+    if (!['text', 'tel', 'number', 'search'].includes(e.type) || e.disabled || e.readOnly || !vis(e)) continue;
+    const label = e.labels ? [...e.labels].map(l => l.innerText).join(' ') : '';
+    if (!RX.test(words(e) + ' ' + label)) continue;
+    const er = e.getBoundingClientRect();
+    let pic = null, best = 1e9;
+    for (const m of pics) {
+      const r = m.getBoundingClientRect();
+      if (r.width < 30 || r.width > 600 || r.height > 300) continue;
+      if (/recaptcha|hcaptcha|turnstile/i.test(m.getAttribute('src') || '')) continue;
+      const named = RX.test(words(m));
+      const d = Math.hypot(r.x + r.width / 2 - er.x - er.width / 2, r.y + r.height / 2 - er.y - er.height / 2);
+      if (!named && d > 300) continue;
+      const score = d - (named ? 1e6 : 0);
+      if (score < best) { best = score; pic = m; }
+    }
+    if (!pic) continue;
+    let again = null, scope = pic.parentElement;
+    for (let up = 0; up < 3 && scope && !again; up++, scope = scope.parentElement) {
+      for (const c of scope.querySelectorAll('a, button, [role=button], img')) {
+        if (c === pic || c.contains(pic) || !vis(c)) continue;
+        if (NEW.test(words(c) + ' ' + (c.innerText || ''))) { again = c; break; }
+      }
+    }
+    return [e, pic, again];
+  }
+  return [];
+}"""
+
+
+async def find_text(page):
+    """(input, picture, new-picture control or None) as element handles, or
+    None when the page has no picture-text CAPTCHA."""
+    h = await page.evaluate_handle(TEXT_FIND_JS)
+    try:
+        props = await h.get_properties()
+        els = [props[k].as_element() if k in props else None for k in ("0", "1", "2")]
+    finally:
+        await h.dispose()
+    if els[0] is None or els[1] is None:
+        return None
+    return els[0], els[1], els[2]
+
+
+async def text_present(page):
+    try:
+        return await find_text(page) is not None
+    except Exception:
+        return False
+
+
+async def _hbox(handle):
+    await handle.scroll_into_view_if_needed(timeout=5000)
+    b = await handle.bounding_box()
+    if not b:
+        raise RuntimeError("element is not on screen")
+    return b
+
+
+async def _text_picture(img):
+    """A JPEG of the CAPTCHA picture as the page shows it."""
+    for _ in range(20):                       # a refreshed picture can take a moment to arrive
+        try:
+            if await img.evaluate("e => e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0)"):
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(0.25)
+    await img.scroll_into_view_if_needed(timeout=5000)
+    return await img.screenshot(type="jpeg", quality=90, timeout=10000)
+
+
+def _clean_answer(text):
+    return "".join(c for c in str(text or "")[:40] if c >= " " and c != "\x7f").strip()
+
+
+async def run_text(ws, page, scale, log):
+    """The owner reads the picture on their phone and types what it says; the
+    vault types it into the CAPTCHA box. Returns entered / unsupported /
+    failed / takeover / cancelled / expired / agent_left."""
+    async def send(m):
+        await ws.send(json.dumps({"t": "captcha", **m}))
+
+    rnd = 1
+
+    async def show(note=""):
+        f = await find_text(page)
+        if f is None:
+            await send({"state": "unsupported", "note": "The CAPTCHA picture is no longer on the page."})
+            return "unsupported"
+        _, img, again = f
+        jpg = await _text_picture(img)
+        await send({"state": "text", "round": rnd, "prompt": "Type the characters in the picture",
+                    "image": base64.b64encode(jpg).decode(), "refresh": again is not None, "note": note})
+        return None
+
+    end = await show()
+    if end:
+        return end
+    async for raw in ws:
+        m = json.loads(raw)
+        k = m.get("t")
+        if k in ("done", "cancelled", "expired", "agent_left"):
+            return "cancelled" if k == "done" else k
+        if k == "giveup":
+            return "takeover"
+        if k not in ("answer", "reload"):
+            continue
+        await send({"state": "working"})
+        try:
+            f = await find_text(page)
+            if f is None:
+                raise RuntimeError("the CAPTCHA is gone")
+            inp, _, again = f
+            if k == "reload":
+                note = ""
+                if again is None:
+                    note = "This page has no button for a new picture."
+                else:
+                    await _click_box(await _hbox(again), scale, 0.15, page)
+                    await asyncio.sleep(1.5)
+                    rnd += 1
+                end = await show(note)
+                if end:
+                    return end
+                continue
+            text = _clean_answer(m.get("text"))
+            if not text:
+                end = await show("Type the characters first.")
+                if end:
+                    return end
+                continue
+            await _click_box(await _hbox(inp), scale, 0.2, page)
+            await asyncio.sleep(random.uniform(0.15, 0.3))
+            await xdo("key", "--clearmodifiers", "ctrl+a")
+            await xdo("type", "--delay", "60", "--", text)
+            await asyncio.sleep(0.3)
+            got = str(await inp.evaluate("e => e.value") or "")
+            if not got.strip():
+                end = await show("The answer did not go into the page. Try again.")
+                if end:
+                    return end
+                continue
+            await send({"state": "entered"})
+            return "entered"
+        except Exception as e:
+            log("text captcha step failed:", type(e).__name__, str(e)[:200])
+            try:
+                end = await show("That did not work. Try again.")
+            except Exception:
+                end = "failed"
+            if end:
+                return end
+    return "agent_left"
+
+
 async def start(page, scale):
-    """Click the checkbox. Returns "solved" (no puzzle was needed), "puzzle"
-    or "no_captcha"."""
+    """Click the checkbox. Returns "solved" (no puzzle was needed), "puzzle",
+    "text" (a picture-text CAPTCHA, see run_text) or "no_captcha"."""
     # The widget's iframe can attach a few seconds after page load, so wait
     # for it before telling the agent there is no reCAPTCHA here.
     for _ in range(20):
         if await present(page):
             break
+        if await text_present(page):
+            return "text"
         await asyncio.sleep(0.5)
     if not await present(page):
         return "no_captcha"
@@ -258,10 +434,13 @@ async def start(page, scale):
     return "solved" if await solved(page) else "puzzle"
 
 
-async def run(ws, page, scale, log):
+async def run(ws, page, scale, log, mode="puzzle"):
     """Work through the puzzle with the owner over an open relay websocket.
     Returns solved / failed / blocked / unsupported / takeover / cancelled /
-    expired / agent_left."""
+    expired / agent_left (entered for a picture-text CAPTCHA)."""
+    if mode == "text":
+        return await run_text(ws, page, scale, log)
+
     async def send(m):
         await ws.send(json.dumps({"t": "captcha", **m}))
 
